@@ -1,0 +1,27 @@
+{
+  "name": "antigravity-models-remaining",
+  "version": "1.1.0",
+  "description": "Antigravity plugin and native macOS Menu Bar widget to monitor 5-hour and weekly quota remaining for Gemini and Claude & GPT models.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:menubar": "node scripts/build-menubar.mjs",
+    "build:all": "npm run build && npm run build:menubar",
+    "start:menubar": "open dist/ModelsRemainingBar.app",
+    "stop:menubar": "pkill -x ModelsRemainingBar || true",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "install-plugin": "node scripts/install-plugin.mjs",
+    "uninstall-plugin": "node scripts/install-plugin.mjs --uninstall"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.10",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
