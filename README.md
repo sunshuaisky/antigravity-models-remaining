@@ -1,6 +1,6 @@
 # Antigravity Models Limit Remaining
 
-一个用于实时查看 **Google Antigravity** 模型剩余额度的开源插件 + 原生 **macOS 顶部菜单栏常驻小组件**，聚焦展示 **Gemini** 与 **Claude & GPT** 两大类的 **5 Hours（5 小时滚动窗口）** 和 **Weekly（周限额）** 剩余比例及重置倒计时。
+一个用于实时查看 **Google Antigravity** 模型剩余额度的开源插件 + **Antigravity 窗口右上角悬浮小组件**，聚焦展示 **Gemini** 与 **Claude & GPT** 两大类的 **5 Hours（5 小时滚动窗口）** 和 **Weekly（周限额）** 剩余比例及重置倒计时。
 
 ## 核心特性
 
@@ -8,10 +8,10 @@
   - **Gemini**（含 Gemini / Orchestrator 共享池）：`5 Hours` + `Weekly` 剩余百分比、语义色进度条与实时重置倒计时。
   - **Claude & GPT**（含 Claude / GPT 共享池）：`5 Hours` + `Weekly` 剩余百分比、语义色进度条与实时重置倒计时。
   - 同步展示当前套餐等级与 Prompt / Flow Credits。
-- **原生 macOS 顶部菜单栏悬浮小组件（`ModelsRemainingBar.app`）**：
-  - 使用 Swift (`AppKit` + `SwiftUI`) 原生编译（仅 ~450 KiB，不占 Dock 图标）。
-  - 顶部栏直接显示紧凑概览（如 `G 64% · C 100%`）。
-  - **鼠标悬停**：在顶部菜单栏正下方平滑弹出原生磨砂玻璃悬浮窗（不抢占当前输入窗口焦点）；**鼠标移出自动关闭**；左键单击可固定/取消固定，右键菜单支持刷新与退出。
+- **Antigravity 窗口右上角悬浮按钮（`ModelsRemainingBar.app`）**：
+  - 使用 Swift (`AppKit` + `SwiftUI` + `CoreGraphics`) 原生编译（仅 ~460 KiB，不占 Dock 与 macOS 系统顶部菜单栏）。
+  - 自动锚定在 **Antigravity 窗口顶部右上角**（如 `G 81% · C 100%`），随窗口移动/缩放实时跟随；切换到其他应用时自动隐藏。
+  - **鼠标悬停**：在按钮正下方平滑弹出原生磨砂玻璃悬浮窗（不抢占 Antigravity 输入焦点）；**鼠标移出自动关闭**；左键单击可固定/取消固定；**按住按钮可直接拖拽微调位置**并自动记忆；右键菜单支持刷新、重置位置与退出。
   - **0% 空闲 CPU**：基于 macOS 内核 `kqueue` (`DispatchSourceFileSystemObject`) 监听配额快照目录变化，更新延迟 <50ms。
 - **Antigravity MCP App 插件**：
   - 支持对话内嵌、右侧辅助面板（`aux_pane`）和左侧全局视图（`global`），原生适配浅色/深色主题。

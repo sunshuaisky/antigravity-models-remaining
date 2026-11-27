@@ -60,6 +60,8 @@ async function buildMenubar() {
       '-framework',
       'AppKit',
       '-framework',
+      'CoreGraphics',
+      '-framework',
       'SwiftUI',
       sourceFile,
       '-o',
