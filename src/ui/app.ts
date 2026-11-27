@@ -93,13 +93,16 @@ function fillClass(status: QuotaStatus): string {
   return `fill-${status}`;
 }
 
-function renderWindowRow(label: string, win: QuotaWindow): string {
+function renderWindowRow(tag: string, label: string, win: QuotaWindow): string {
   if (!win.available || win.remainingPercent === null) {
     return `
       <div class="window-row window-unavailable">
         <div class="window-head">
-          <span class="window-label">${escapeHtml(label)}</span>
-          <span class="window-note">${escapeHtml(win.note || '接口未单独返回')}</span>
+          <span class="window-title-group">
+            <span class="window-tag">${escapeHtml(tag)}</span>
+            <span class="window-label">${escapeHtml(label)}</span>
+          </span>
+          <span class="window-note">${escapeHtml(win.note || '暂无数据')}</span>
         </div>
         <div class="progress-track slim">
           <div class="progress-fill fill-unknown" style="width: 0%"></div>
@@ -113,13 +116,16 @@ function renderWindowRow(label: string, win: QuotaWindow): string {
   const resetIso = win.resetTime ? escapeHtml(win.resetTime) : '';
   const localTime = formatLocalResetTime(win.resetTime);
   const footLeft = win.resetTime
-    ? `<span>重置倒计时 <span class="countdown" data-reset-iso="${resetIso}">${escapeHtml(formatCountdown(win.resetTime))}</span></span>`
-    : `<span>${win.remainingPercent >= 99.9 ? '满额（未使用）' : '—'}</span>`;
+    ? `<span>重置 <span class="countdown" data-reset-iso="${resetIso}">${escapeHtml(formatCountdown(win.resetTime))}</span></span>`
+    : `<span>${win.remainingPercent >= 99.9 ? '✓ 满额可用' : '—'}</span>`;
 
   return `
     <div class="window-row">
       <div class="window-head">
-        <span class="window-label">${escapeHtml(label)}</span>
+        <span class="window-title-group">
+          <span class="window-tag">${escapeHtml(tag)}</span>
+          <span class="window-label">${escapeHtml(label)}</span>
+        </span>
         <span class="window-pct ${statusClass(win.status)}">${pct}</span>
       </div>
       <div class="progress-track">
@@ -127,22 +133,27 @@ function renderWindowRow(label: string, win: QuotaWindow): string {
       </div>
       <div class="window-foot">
         ${footLeft}
-        <span>${escapeHtml(localTime)}${win.note ? ` · ${escapeHtml(win.note)}` : ''}</span>
+        <span>${localTime ? `于 ${escapeHtml(localTime)} 重置` : ''}${win.note ? ` · ${escapeHtml(win.note)}` : ''}</span>
       </div>
     </div>
   `;
 }
 
 function renderCategoryCard(cat: CategoryQuotaSummary): string {
+  const iconSvg =
+    cat.id === 'gemini'
+      ? `<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2z"/></svg>`
+      : `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></svg>`;
+
   return `
     <div class="category-card">
       <div class="category-header">
+        <span class="cat-icon ${escapeHtml(cat.id)}" aria-hidden="true">${iconSvg}</span>
         <div class="category-name">${escapeHtml(cat.name)}</div>
-        <span class="badge badge-provider">${cat.shortLabel}</span>
       </div>
       <div class="window-list">
-        ${renderWindowRow('5 Hours', cat.fiveHour)}
-        ${renderWindowRow('Weekly', cat.weekly)}
+        ${renderWindowRow('5H', '5 Hours', cat.fiveHour)}
+        ${renderWindowRow('WK', 'Weekly', cat.weekly)}
       </div>
     </div>
   `;
@@ -222,6 +233,7 @@ function render(): void {
             ${tierName ? `<span class="tier-pill">${escapeHtml(tierName)}</span>` : ''}
           </div>
           <div class="header-subtitle">
+            <span class="live-dot" aria-hidden="true"></span>
             <span id="updated-age">${ageText ? `${syncVerb} ${escapeHtml(ageText)}` : 'Gemini · Claude & GPT'}</span>
           </div>
         </div>
