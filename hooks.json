@@ -7,6 +7,13 @@
         "timeout": 5
       }
     ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/fetch-quota.mjs --hook",
+        "timeout": 3
+      }
+    ],
     "Stop": [
       {
         "type": "command",

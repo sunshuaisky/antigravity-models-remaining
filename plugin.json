@@ -1,8 +1,8 @@
 {
   "name": "models-remaining",
   "displayName": "Models Limit Remaining",
-  "description": "View real-time Antigravity 5-hour and weekly quota remaining for Gemini and Claude & GPT models, plus plan credits.",
-  "version": "1.1.0",
+  "description": "View real-time Antigravity 5-hour and weekly quota remaining, current conversation consumption & context compaction, background subtasks, and 30-day personal usage stats.",
+  "version": "1.2.0",
   "repository": "https://github.com/sunshuaisky/antigravity-models-remaining",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

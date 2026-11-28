@@ -54,10 +54,11 @@ test('exposes MCP App tools, metadata entrypoints, and ui:// resource', async ()
     assert.equal(read.contents.length, 1);
     assert.equal(read.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.ok(read.contents[0].text.includes('<!DOCTYPE html>'));
+    assert.ok(read.contents[0].text.includes('block-bar'), 'UI should render 20-block segmented progress bars');
   });
 });
 
-test('live mode returns only Gemini and Claude & GPT categories with 5h and weekly windows', async () => {
+test('live mode returns Gemini & Claude/GPT quotas plus local telemetry analytics', async () => {
   const tmpPluginData = await fs.mkdtemp(path.join(os.tmpdir(), 'models-remaining-live-'));
   try {
     await withMcpClient({ PLUGIN_DATA: tmpPluginData }, async (client) => {
@@ -81,6 +82,21 @@ test('live mode returns only Gemini and Claude & GPT categories with 5h and week
       assert.equal(cats[1].weekly.available, true);
       assert.equal(typeof cats[1].weekly.remainingPercent, 'number');
 
+      const tel = res.structuredContent.telemetry;
+      assert.ok(tel, 'telemetry snapshot should be included');
+      assert.equal(typeof tel.subtasks.runningCount, 'number');
+      assert.equal(typeof tel.subtasks.completedCount, 'number');
+      assert.equal(tel.usageStats.last30Days.daily.length, 30);
+      assert.equal(typeof tel.usageStats.today.totalTokens, 'number');
+      assert.ok(Array.isArray(tel.usageStats.topModels));
+      assert.ok(Array.isArray(tel.usageStats.topConversations));
+      if (tel.currentConversation) {
+        assert.equal(typeof tel.currentConversation.totalTokens, 'number');
+        assert.equal(typeof tel.currentConversation.estimatedCostUsd, 'number');
+        assert.equal(typeof tel.currentConversation.context.usagePercent, 'number');
+        assert.equal(typeof tel.currentConversation.context.compacted, 'boolean');
+      }
+
       const text = res.content.find((c) => c.type === 'text')?.text ?? '';
       assert.ok(text.includes('| **Gemini** |'));
       assert.ok(text.includes('| **Claude & GPT** |'));
@@ -91,7 +107,7 @@ test('live mode returns only Gemini and Claude & GPT categories with 5h and week
   }
 });
 
-test('sandboxed MCP server without LS env serves sanitized v3 snapshot', async () => {
+test('sandboxed MCP server without LS env serves sanitized v4 snapshot with fresh telemetry', async () => {
   const tmpPluginData = await fs.mkdtemp(path.join(os.tmpdir(), 'models-remaining-cache-'));
   try {
     const { stdout } = await execFileAsync(process.execPath, [syncCliEntry, '--quiet'], {
@@ -99,7 +115,42 @@ test('sandboxed MCP server without LS env serves sanitized v3 snapshot', async (
     });
     assert.ok(stdout.includes('Synced quota snapshot'));
 
+    await execFileAsync(process.execPath, [syncCliEntry, '--telemetry-only', '--quiet'], {
+      env: { ...process.env, PLUGIN_DATA: tmpPluginData },
+    });
+
     const cachedRaw = await fs.readFile(path.join(tmpPluginData, 'latest-quota.json'), 'utf8');
+    const cachedJson = JSON.parse(cachedRaw);
+    assert.equal(cachedJson.version, 4);
+    assert.ok(cachedJson.snapshot.telemetry, 'v4 cache should persist telemetry');
+
+    // Verify --hook checks snapshot.fetchedAt rather than file mtime so --telemetry-only never starves live quota sync
+    const stalePayload = {
+      ...cachedJson,
+      fetchedAt: '2020-01-01T00:00:00.000Z',
+      snapshot: { ...cachedJson.snapshot, fetchedAt: '2020-01-01T00:00:00.000Z' },
+    };
+    await fs.writeFile(
+      path.join(tmpPluginData, 'latest-quota.json'),
+      JSON.stringify(stalePayload),
+      'utf8'
+    );
+    const { stdout: hookOut } = await execFileAsync(
+      'sh',
+      ['-c', 'echo \'{"hookEventName":"Stop"}\' | "$1" "$2" --hook', '--', process.execPath, syncCliEntry],
+      {
+        env: { ...process.env, PLUGIN_DATA: tmpPluginData },
+      }
+    );
+    assert.equal(hookOut.trim(), '{"decision":"allow"}');
+    const afterHook = JSON.parse(
+      await fs.readFile(path.join(tmpPluginData, 'latest-quota.json'), 'utf8')
+    );
+    assert.notEqual(
+      afterHook.snapshot.fetchedAt,
+      '2020-01-01T00:00:00.000Z',
+      'hook should refresh stale quota even when file mtime is brand new'
+    );
     assert.ok(!cachedRaw.includes('apiKey'));
     assert.ok(!cachedRaw.includes('email'));
     if (process.env.ANTIGRAVITY_CSRF_TOKEN) {
@@ -117,6 +168,7 @@ test('sandboxed MCP server without LS env serves sanitized v3 snapshot', async (
         assert.notEqual(res.isError, true, `Unexpected error: ${JSON.stringify(res.content)}`);
         assert.equal(res.structuredContent.source, 'snapshot');
         assert.equal(res.structuredContent.categories.length, 2);
+        assert.equal(res.structuredContent.telemetry.usageStats.last30Days.daily.length, 30);
 
         const refreshed = await client.callTool({
           name: 'refresh_models_remaining',

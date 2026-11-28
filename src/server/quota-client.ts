@@ -8,7 +8,9 @@ import type {
   QuotaSnapshot,
   QuotaStatus,
   QuotaWindow,
+  TelemetrySnapshot,
 } from '../shared/types.js';
+import { collectLocalTelemetry } from './telemetry.js';
 
 export interface RawQuotaBucket {
   bucketId?: string;
@@ -57,7 +59,7 @@ export interface RawUserStatusResponse {
 }
 
 interface CachedQuotaFile {
-  version: 3;
+  version: 4;
   fetchedAt: string;
   snapshot: QuotaSnapshot;
 }
@@ -79,7 +81,7 @@ export async function saveSnapshotCache(snapshot: QuotaSnapshot): Promise<string
   const cachePath = resolveSnapshotCachePath();
   await fs.mkdir(path.dirname(cachePath), { recursive: true });
   const payload: CachedQuotaFile = {
-    version: 3,
+    version: 4,
     fetchedAt: snapshot.fetchedAt,
     snapshot,
   };
@@ -220,8 +222,11 @@ async function callLsRpc<T>(
   }
 }
 
-export async function fetchLiveSnapshot(signal?: AbortSignal): Promise<QuotaSnapshot> {
-  const [summaryRes, statusRes] = await Promise.allSettled([
+export async function fetchLiveSnapshot(
+  signal?: AbortSignal,
+  options: { preferredConversationId?: string | null } = {}
+): Promise<QuotaSnapshot> {
+  const [summaryRes, statusRes, telemetryRes] = await Promise.allSettled([
     callLsRpc<RawQuotaSummaryResponse>('RetrieveUserQuotaSummary', {}, signal),
     callLsRpc<RawUserStatusResponse>(
       'GetUserStatus',
@@ -234,10 +239,13 @@ export async function fetchLiveSnapshot(signal?: AbortSignal): Promise<QuotaSnap
       },
       signal
     ),
+    collectLocalTelemetry({ preferredConversationId: options.preferredConversationId }),
   ]);
 
   const quotaSummary = summaryRes.status === 'fulfilled' ? summaryRes.value : null;
   const userStatus = statusRes.status === 'fulfilled' ? statusRes.value : null;
+  const telemetry: TelemetrySnapshot | undefined =
+    telemetryRes.status === 'fulfilled' ? telemetryRes.value : undefined;
 
   if (!quotaSummary && !userStatus) {
     const err =
@@ -252,13 +260,18 @@ export async function fetchLiveSnapshot(signal?: AbortSignal): Promise<QuotaSnap
   return buildQuotaSnapshot(quotaSummary, userStatus, {
     fetchedAt: new Date().toISOString(),
     source: 'live',
+    telemetry,
   });
 }
 
 export function buildQuotaSnapshot(
   quotaSummary: RawQuotaSummaryResponse | null,
   rawUserStatus: RawUserStatusResponse | null,
-  options: { fetchedAt?: string; source?: 'live' | 'snapshot' } = {}
+  options: {
+    fetchedAt?: string;
+    source?: 'live' | 'snapshot';
+    telemetry?: TelemetrySnapshot;
+  } = {}
 ): QuotaSnapshot {
   const fetchedAt = options.fetchedAt ?? new Date().toISOString();
   const fetchedMs = Date.parse(fetchedAt) || Date.now();
@@ -363,30 +376,65 @@ export function buildQuotaSnapshot(
     }
   }
 
-  return {
+  const result: QuotaSnapshot = {
     fetchedAt,
     source: options.source ?? 'live',
     plan,
     categories,
     stats: { lowestRemainingPercent: lowestPercent },
   };
+  if (options.telemetry) {
+    result.telemetry = options.telemetry;
+  }
+  return result;
 }
 
-export async function getQuotaSnapshot(signal?: AbortSignal): Promise<QuotaSnapshot> {
+async function attachFreshTelemetry(
+  snapshot: QuotaSnapshot,
+  preferredConversationId?: string | null
+): Promise<QuotaSnapshot> {
+  try {
+    const telemetry = await collectLocalTelemetry({ preferredConversationId });
+    return { ...snapshot, telemetry };
+  } catch {
+    return snapshot;
+  }
+}
+
+export async function refreshLocalTelemetryInCache(
+  preferredConversationId?: string | null
+): Promise<QuotaSnapshot | null> {
+  const cached = await readSnapshotCache();
+  if (!cached) return null;
+  const enriched = await attachFreshTelemetry(cached, preferredConversationId);
+  await saveSnapshotCache(enriched);
+  return enriched;
+}
+
+export async function getQuotaSnapshot(
+  signal?: AbortSignal,
+  options: { preferredConversationId?: string | null } = {}
+): Promise<QuotaSnapshot> {
   if (hasLiveLsCredentials()) {
     try {
-      const snapshot = await fetchLiveSnapshot(signal);
+      const snapshot = await fetchLiveSnapshot(signal, options);
       await saveSnapshotCache(snapshot).catch(() => {});
       return snapshot;
     } catch (liveErr) {
       const cached = await readSnapshotCache();
-      if (cached) return { ...cached, source: 'snapshot' };
+      if (cached) {
+        const enriched = await attachFreshTelemetry(cached, options.preferredConversationId);
+        return { ...enriched, source: 'snapshot' };
+      }
       throw liveErr;
     }
   }
 
   const cached = await readSnapshotCache();
-  if (cached) return { ...cached, source: 'snapshot' };
+  if (cached) {
+    const enriched = await attachFreshTelemetry(cached, options.preferredConversationId);
+    return { ...enriched, source: 'snapshot' };
+  }
 
   throw new Error(
     'No quota snapshot synced yet. Run /models-remaining in chat (or execute `node ~/.gemini/config/plugins/models-remaining/dist/fetch-quota.mjs`) to sync live quota data.'

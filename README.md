@@ -4,18 +4,23 @@
 
 ## 核心特性
 
-- **聚焦两大模型池 & 双窗口**：
-  - **Gemini**（含 Gemini / Orchestrator 共享池）：`5 Hours` + `Weekly` 剩余百分比、语义色进度条与实时重置倒计时。
-  - **Claude & GPT**（含 Claude / GPT 共享池）：`5 Hours` + `Weekly` 剩余百分比、语义色进度条与实时重置倒计时。
+- **🔝 窗口顶部 · 额度与用量（20 格长方形小方块进度条）**：
+  - **Gemini** 与 **Claude & GPT** 两大模型池的 `5 Hours` + `Weekly` 剩余百分比、**20 个长方形小方块**进度条与实时重置倒计时。
   - 同步展示当前套餐等级与 Prompt / Flow Credits。
-- **Antigravity 窗口右上角悬浮按钮（`ModelsRemainingBar.app`）**：
-  - 使用 Swift (`AppKit` + `SwiftUI` + `CoreGraphics`) 原生编译（仅 ~460 KiB，不占 Dock 与 macOS 系统顶部菜单栏）。
-  - 自动锚定在 **Antigravity 窗口顶部右上角**（如 `G 81% · C 100%`），随窗口移动/缩放实时跟随；切换到其他应用时自动隐藏。
-  - **鼠标悬停**：在按钮正下方平滑弹出原生磨砂玻璃悬浮窗（不抢占 Antigravity 输入焦点）；**鼠标移出自动关闭**；左键单击可固定/取消固定；**按住按钮可直接拖拽微调位置**并自动记忆；右键菜单支持刷新、重置位置与退出。
-  - **0% 空闲 CPU**：基于 macOS 内核 `kqueue` (`DispatchSourceFileSystemObject`) 监听配额快照目录变化，更新延迟 <50ms。
+- **📈 当前对话消耗 & 🫧 上下文信息 & 🧱 后台子任务**：
+  - **当前对话消耗**：实时统计会话 Token（输入 / 缓存命中率 / 输出）、按 API 折算的预估费用、以及平均/最新回复速度（`tok/s`）。
+  - **上下文信息**：20 格长方形小方块进度条直观展示窗口占用比例，并自动检测是否触发过自动压缩（`未压缩` / `已自动压缩 ×N`）。
+  - **后台子任务**：一眼看清当前对话及全局有几个子任务在运行、几个已完成，以及子任务 Agent 类型与步数。
+- **📊 个人用量统计**：
+  - 今日消耗（Token、预估费用、活跃对话数）、**近 30 天活跃热力图**与连活天数、最常用模型分布，以及最花额度的对话 Top 排行。
+- **Antigravity 窗口右上角悬浮小组件（`ModelsRemainingBar.app`）**：
+  - 使用 Swift (`AppKit` + `SwiftUI` + `CoreGraphics`) 原生编译（不占 Dock 与 macOS 系统顶部菜单栏）。
+  - 自动锚定在 **Antigravity 窗口顶部右上角**（实时显示 Gemini / Claude 5H 额度、上下文占用及运行中子任务数），随窗口移动/缩放实时跟随；切换到其他应用时自动隐藏。
+  - **悬停/点击弹出三分栏玻璃面板**（`额度` / `当前对话` / `用量统计`），支持鼠标移出自动关闭、左键固定、拖拽微调位置与右键快捷菜单。
+  - **0% 空闲 CPU**：基于 macOS 内核 `kqueue` (`DispatchSourceFileSystemObject`) 监听配额快照目录变化，弹窗打开时异步刷新本地对话与用量遥测。
 - **Antigravity MCP App 插件**：
   - 支持对话内嵌、右侧辅助面板（`aux_pane`）和左侧全局视图（`global`），原生适配浅色/深色主题。
-  - 内置 `/models-remaining` Skill 与 `SessionStart` / `Stop` 生命周期自动同步钩子（10 秒防抖）。
+  - 内置 `/models-remaining` Skill 与 `SessionStart` / `Stop` 生命周期自动同步钩子。
 
 ## 目录结构
 

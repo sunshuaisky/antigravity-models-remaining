@@ -1,15 +1,15 @@
 ---
 name: models-remaining
-description: Check Antigravity 5-hour and weekly quota remaining for Gemini and Claude & GPT models, plus plan credits. Use when the user asks about model limits, remaining quota, or reset times.
+description: Check Antigravity 5-hour and weekly quota remaining for Gemini and Claude & GPT models, current conversation token/cost/speed & context compaction, background subtasks, and 30-day personal usage stats. Use when the user asks about model limits, remaining quota, token usage, context usage, or reset times.
 ---
 
 # Models Limit Remaining
 
-Check the user's Antigravity 5-hour and weekly remaining quota for **Gemini** and **Claude & GPT**.
+Check the user's Antigravity 5-hour and weekly remaining quota for **Gemini** and **Claude & GPT**, along with current conversation consumption, context occupancy/compaction, background subtasks, and 30-day personal usage stats.
 
-## Step 1: Sync Live Quota Snapshot
+## Step 1: Sync Live Quota & Telemetry Snapshot
 
-Run the bundled sync helper so both the MCP App dashboard and the macOS Menu Bar app get the latest live snapshot:
+Run the bundled sync helper so both the MCP App dashboard and the macOS floating top-bar widget get the latest live quota and local telemetry snapshot:
 
 ```bash
 node ~/.gemini/config/plugins/models-remaining/dist/fetch-quota.mjs --quiet
@@ -21,4 +21,4 @@ Call the `get_models_remaining` MCP tool from `models-remaining_quota` with `{}`
 
 ## Step 3: Summarize Concisely
 
-Report only **Gemini** and **Claude & GPT** with their **5 Hours** and **Weekly** remaining percentages and reset countdowns (plus plan credits if present).
+Report **Gemini** and **Claude & GPT** with their **5 Hours** and **Weekly** remaining percentages and reset countdowns (plus plan credits if present), and briefly highlight current session consumption, context occupancy/compaction, background subtasks, and today/30-day usage stats when relevant.

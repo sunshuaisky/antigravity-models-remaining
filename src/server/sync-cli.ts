@@ -1,28 +1,44 @@
-import fs from 'node:fs/promises';
 import {
   fetchLiveSnapshot,
   hasLiveLsCredentials,
+  readSnapshotCache,
+  refreshLocalTelemetryInCache,
   resolveSnapshotCachePath,
   saveSnapshotCache,
 } from './quota-client.js';
 import { formatQuotaMarkdown } from './formatter.js';
 
-async function readStdinText(): Promise<string> {
+async function readStdinText(timeoutMs = 400): Promise<string> {
   if (process.stdin.isTTY) return '';
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-  }
-  return Buffer.concat(chunks).toString('utf8');
+  return new Promise<string>((resolve) => {
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.removeListener('data', onData);
+      process.stdin.removeListener('end', finish);
+      process.stdin.removeListener('error', finish);
+      process.stdin.pause();
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const onData = (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    process.stdin.on('data', onData);
+    process.stdin.once('end', finish);
+    process.stdin.once('error', finish);
+    process.stdin.resume();
+  });
 }
 
-async function isCacheFresh(maxAgeMs: number): Promise<boolean> {
-  try {
-    const st = await fs.stat(resolveSnapshotCachePath());
-    return Date.now() - st.mtimeMs < maxAgeMs;
-  } catch {
-    return false;
-  }
+function isTimestampFresh(iso: string | undefined | null, maxAgeMs: number): boolean {
+  if (!iso) return false;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return false;
+  return Date.now() - ms < maxAgeMs;
 }
 
 function hookResponseForEvent(eventName: string | undefined): string {
@@ -31,32 +47,60 @@ function hookResponseForEvent(eventName: string | undefined): string {
 
 async function runHookMode(): Promise<void> {
   let hookEventName: string | undefined;
+  let conversationId: string | undefined;
   try {
     const rawStdin = await readStdinText();
     if (rawStdin.trim()) {
-      hookEventName = (JSON.parse(rawStdin) as { hookEventName?: string }).hookEventName;
+      const parsed = JSON.parse(rawStdin) as {
+        hookEventName?: string;
+        conversationId?: string;
+      };
+      hookEventName = parsed.hookEventName;
+      conversationId = parsed.conversationId;
     }
   } catch {
     // Ignore malformed stdin
   }
 
-  if (hasLiveLsCredentials() && !(await isCacheFresh(10_000))) {
-    try {
-      const snapshot = await fetchLiveSnapshot();
+  try {
+    const cached = await readSnapshotCache();
+    // Use snapshot.fetchedAt (NOT file mtime!) so --telemetry-only refreshes never starve live quota syncs
+    const quotaMaxAgeMs = hookEventName === 'PreInvocation' ? 30_000 : 8_000;
+    const quotaFresh = isTimestampFresh(cached?.fetchedAt, quotaMaxAgeMs);
+    const telemetryFresh = isTimestampFresh(cached?.telemetry?.generatedAt, 2_000);
+
+    if (hasLiveLsCredentials() && !quotaFresh) {
+      const snapshot = await fetchLiveSnapshot(undefined, {
+        preferredConversationId: conversationId ?? null,
+      });
       await saveSnapshotCache(snapshot);
-    } catch {
-      // Never block agent lifecycle if LS is unavailable
+    } else if (!telemetryFresh) {
+      await refreshLocalTelemetryInCache(conversationId ?? null);
     }
+  } catch {
+    // Never block agent lifecycle if LS or local files are unavailable
   }
 
   process.stdout.write(hookResponseForEvent(hookEventName));
+}
+
+async function runTelemetryOnlyMode(): Promise<void> {
+  const quiet = process.argv.includes('--quiet');
+  const snapshot = await refreshLocalTelemetryInCache(
+    process.env.ANTIGRAVITY_CONVERSATION_ID ?? null
+  );
+  if (!quiet && snapshot) {
+    process.stdout.write(`Updated local telemetry at ${resolveSnapshotCachePath()}\n`);
+  }
 }
 
 async function runCliMode(): Promise<void> {
   const quiet = process.argv.includes('--quiet');
   const asJson = process.argv.includes('--json');
 
-  const snapshot = await fetchLiveSnapshot();
+  const snapshot = await fetchLiveSnapshot(undefined, {
+    preferredConversationId: process.env.ANTIGRAVITY_CONVERSATION_ID ?? null,
+  });
   const cachePath = await saveSnapshotCache(snapshot);
 
   if (quiet) {
@@ -70,9 +114,15 @@ async function runCliMode(): Promise<void> {
 }
 
 const isHook = process.argv.includes('--hook');
-(isHook ? runHookMode() : runCliMode()).catch((err) => {
+const isTelemetryOnly = process.argv.includes('--telemetry-only');
+
+const runner = isHook ? runHookMode : isTelemetryOnly ? runTelemetryOnlyMode : runCliMode;
+runner().catch((err) => {
   if (isHook) {
     process.stdout.write('{}\n');
+    process.exit(0);
+  }
+  if (isTelemetryOnly) {
     process.exit(0);
   }
   console.error(err instanceof Error ? err.message : String(err));

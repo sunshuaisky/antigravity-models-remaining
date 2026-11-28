@@ -48,7 +48,7 @@ function createErrorSnapshot(message: string): QuotaSnapshot {
 
 const server = new McpServer({
   name: 'models-remaining-quota',
-  version: '1.1.0',
+  version: '1.2.0',
 });
 
 server.registerResource(

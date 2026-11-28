@@ -1,6 +1,6 @@
 {
   "name": "antigravity-models-remaining",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Antigravity plugin and native macOS Menu Bar widget to monitor 5-hour and weekly quota remaining for Gemini and Claude & GPT models.",
   "type": "module",
   "private": true,
