@@ -21,6 +21,7 @@ async function build() {
       platform: 'node',
       target: 'node20',
       format: 'esm',
+      external: ['node:sqlite'],
       sourcemap: false,
       banner: {
         js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
@@ -37,6 +38,7 @@ async function build() {
       platform: 'node',
       target: 'node20',
       format: 'esm',
+      external: ['node:sqlite'],
       sourcemap: false,
     }),
 

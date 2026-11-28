@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,27 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const serverEntry = path.join(rootDir, 'dist', 'server.mjs');
 const syncCliEntry = path.join(rootDir, 'dist', 'fetch-quota.mjs');
+
+function runWithStdin(command, args, stdinText, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      if (code !== 0) {
+        reject(new Error(`Process exited with code ${code}: ${stderr || stdout}`));
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+    child.stdin.end(stdinText);
+  });
+}
 
 async function withMcpClient(envOverrides, fn) {
   const env = { ...process.env, ...envOverrides };
@@ -135,12 +156,11 @@ test('sandboxed MCP server without LS env serves sanitized v4 snapshot with fres
       JSON.stringify(stalePayload),
       'utf8'
     );
-    const { stdout: hookOut } = await execFileAsync(
-      'sh',
-      ['-c', 'echo \'{"hookEventName":"Stop"}\' | "$1" "$2" --hook', '--', process.execPath, syncCliEntry],
-      {
-        env: { ...process.env, PLUGIN_DATA: tmpPluginData },
-      }
+    const { stdout: hookOut } = await runWithStdin(
+      process.execPath,
+      [syncCliEntry, '--hook'],
+      '{"hookEventName":"Stop"}\n',
+      { ...process.env, PLUGIN_DATA: tmpPluginData }
     );
     assert.equal(hookOut.trim(), '{"decision":"allow"}');
     const afterHook = JSON.parse(
@@ -181,5 +201,111 @@ test('sandboxed MCP server without LS env serves sanitized v4 snapshot with fres
     );
   } finally {
     await fs.rm(tmpPluginData, { recursive: true, force: true });
+  }
+});
+
+test('reads conversation_summaries.db via built-in node:sqlite without sqlite3 CLI on PATH', async (t) => {
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import('node:sqlite'));
+  } catch {
+    t.skip('node:sqlite is unavailable in this Node.js version');
+    return;
+  }
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'models-remaining-sqlite-'));
+  const tmpPluginData = path.join(tmpRoot, 'plugin_data');
+  const tmpAppData = path.join(tmpRoot, 'antigravity');
+  await fs.mkdir(tmpPluginData, { recursive: true });
+  await fs.mkdir(tmpAppData, { recursive: true });
+
+  try {
+    const dbPath = path.join(tmpAppData, 'conversation_summaries.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT,
+        preview TEXT,
+        step_count INTEGER,
+        last_modified_time TEXT,
+        status TEXT,
+        parent_conversation_id TEXT,
+        agent_name TEXT,
+        not_fully_idle INTEGER,
+        killed INTEGER
+      );
+    `);
+    db.prepare(
+      `INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'conv-root-1',
+      'Cross-platform SQLite Test',
+      'Testing native sqlite',
+      4,
+      '2026-11-28T02:00:00.000Z',
+      'RUNNING',
+      '',
+      '',
+      1,
+      0
+    );
+    db.prepare(
+      `INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'conv-sub-1',
+      'Background Research Worker',
+      'Subtask preview',
+      2,
+      '2026-11-28T02:01:00.000Z',
+      'RUNNING',
+      'conv-root-1',
+      'research',
+      1,
+      0
+    );
+    db.close();
+
+    // Seed minimal cached quota snapshot so --telemetry-only enriches it
+    await fs.writeFile(
+      path.join(tmpPluginData, 'latest-quota.json'),
+      JSON.stringify({
+        version: 4,
+        fetchedAt: '2026-11-28T02:00:00.000Z',
+        snapshot: {
+          fetchedAt: '2026-11-28T02:00:00.000Z',
+          source: 'snapshot',
+          plan: {
+            tierName: null,
+            planName: null,
+            availablePromptCredits: null,
+            availableFlowCredits: null,
+          },
+          categories: [],
+          stats: { lowestRemainingPercent: null },
+        },
+      }),
+      'utf8'
+    );
+
+    // Strip PATH completely to prove sqlite3 CLI is never required
+    await execFileAsync(process.execPath, [syncCliEntry, '--telemetry-only', '--quiet'], {
+      env: {
+        PLUGIN_DATA: tmpPluginData,
+        ANTIGRAVITY_APP_DATA_DIR: tmpAppData,
+        ANTIGRAVITY_CONVERSATION_ID: 'conv-root-1',
+        PATH: '',
+      },
+    });
+
+    const updated = JSON.parse(
+      await fs.readFile(path.join(tmpPluginData, 'latest-quota.json'), 'utf8')
+    );
+    assert.equal(updated.snapshot.telemetry.currentConversation.title, 'Cross-platform SQLite Test');
+    assert.equal(updated.snapshot.telemetry.currentConversation.status, 'running');
+    assert.equal(updated.snapshot.telemetry.subtasks.runningCount, 1);
+    assert.equal(updated.snapshot.telemetry.subtasks.items[0].agentName, 'research');
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });

@@ -9,10 +9,10 @@ Check the user's Antigravity 5-hour and weekly remaining quota for **Gemini** an
 
 ## Step 1: Sync Live Quota & Telemetry Snapshot
 
-Run the bundled sync helper so both the MCP App dashboard and the macOS floating top-bar widget get the latest live quota and local telemetry snapshot:
+Run the bundled sync helper so the MCP App dashboard gets the latest live quota and local telemetry snapshot (cross-platform command for macOS, Windows, and Linux):
 
 ```bash
-node ~/.gemini/config/plugins/models-remaining/dist/fetch-quota.mjs --quiet
+node -e "require('node:child_process').execFileSync(process.execPath,[require('node:path').join(require('node:os').homedir(),'.gemini','config','plugins','models-remaining','dist','fetch-quota.mjs'),'--quiet'],{stdio:'inherit'})"
 ```
 
 ## Step 2: Open / Update the Dashboard

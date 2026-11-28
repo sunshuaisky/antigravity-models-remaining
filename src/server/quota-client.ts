@@ -85,9 +85,21 @@ export async function saveSnapshotCache(snapshot: QuotaSnapshot): Promise<string
     fetchedAt: snapshot.fetchedAt,
     snapshot,
   };
-  const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(tmpPath, cachePath);
+  const serialized = JSON.stringify(payload);
+  const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+    try {
+      await fs.rename(tmpPath, cachePath);
+    } catch {
+      // Fallback on Windows when an antivirus or concurrent reader briefly holds cachePath
+      await fs.writeFile(cachePath, serialized, { encoding: 'utf8', mode: 0o600 });
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+    }
+  } catch (err) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
   return cachePath;
 }
 
@@ -437,6 +449,6 @@ export async function getQuotaSnapshot(
   }
 
   throw new Error(
-    'No quota snapshot synced yet. Run /models-remaining in chat (or execute `node ~/.gemini/config/plugins/models-remaining/dist/fetch-quota.mjs`) to sync live quota data.'
+    'No quota snapshot synced yet. Run /models-remaining in chat (or run dist/fetch-quota.mjs from the installed models-remaining plugin directory) to sync live quota data.'
   );
 }

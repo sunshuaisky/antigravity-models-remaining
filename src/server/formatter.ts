@@ -1,33 +1,7 @@
+import { formatCompactTokens, formatCountdown, formatUsd } from '../shared/format.js';
 import type { QuotaSnapshot, QuotaWindow } from '../shared/types.js';
 
-export function formatCountdown(resetTimeIso: string | null, nowMs = Date.now()): string {
-  if (!resetTimeIso) return '—';
-  const targetMs = Date.parse(resetTimeIso);
-  if (Number.isNaN(targetMs)) return resetTimeIso;
-  const diffSec = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
-  if (diffSec === 0) return '即将重置';
-
-  const days = Math.floor(diffSec / 86400);
-  const hours = Math.floor((diffSec % 86400) / 3600);
-  const mins = Math.floor((diffSec % 3600) / 60);
-  const secs = diffSec % 60;
-
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  if (mins > 0) return `${mins}m ${secs}s`;
-  return `${secs}s`;
-}
-
-export function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
-  return `${tokens}`;
-}
-
-export function formatUsd(usd: number): string {
-  if (usd < 0.01 && usd > 0) return `$${usd.toFixed(4)}`;
-  return `$${usd.toFixed(2)}`;
-}
+export { formatCompactTokens, formatCountdown, formatUsd };
 
 function statusEmoji(status: string): string {
   switch (status) {

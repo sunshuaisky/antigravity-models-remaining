@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { roundTo } from '../shared/format.js';
 import type {
   CategoryId,
   ContextWindowInfo,
@@ -77,7 +79,56 @@ interface ParsedTranscript {
   byModel: Record<string, ModelConvUsage>;
 }
 
+const TRANSCRIPT_SCAN_CONCURRENCY = 24;
 const transcriptCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedTranscript }>();
+
+function recordUsageBuckets(
+  byDate: Record<string, DailyConvUsage>,
+  byModel: Record<string, ModelConvUsage>,
+  params: {
+    dateMs: number | null;
+    modelId: string | null;
+    inTok: number;
+    cacheTok: number;
+    outTok: number;
+    cost: number;
+    countAsTurn: boolean;
+  }
+): void {
+  const { dateMs, modelId, inTok, cacheTok, outTok, cost, countAsTurn } = params;
+  const turnTotal = inTok + cacheTok + outTok;
+
+  if (dateMs) {
+    const dateKey = formatLocalDateKey(new Date(dateMs));
+    const day = (byDate[dateKey] ??= {
+      totalTokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      turns: 0,
+    });
+    day.totalTokens += turnTotal;
+    day.inputTokens += inTok;
+    day.cacheReadTokens += cacheTok;
+    day.outputTokens += outTok;
+    day.estimatedCostUsd += cost;
+    if (countAsTurn) day.turns += 1;
+  }
+
+  if (modelId && modelId !== 'unknown') {
+    const ms = (byModel[modelId] ??= {
+      turns: 0,
+      totalTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+    });
+    ms.totalTokens += turnTotal;
+    ms.outputTokens += outTok;
+    ms.estimatedCostUsd += cost;
+    if (countAsTurn) ms.turns += 1;
+  }
+}
 
 export function resolveAppDataDir(): string {
   const fromEnv = process.env.ANTIGRAVITY_APP_DATA_DIR?.trim();
@@ -270,17 +321,67 @@ function parseTimestampMs(raw: unknown): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-async function queryConversationSummaries(appDataDir: string): Promise<RawSummaryRow[]> {
-  const dbPath = path.join(appDataDir, 'conversation_summaries.db');
-  try {
-    await fs.access(dbPath);
-  } catch {
-    return [];
+interface NodeSqliteDatabase {
+  exec(sql: string): void;
+  prepare(sql: string): { all(): unknown[] };
+  close(): void;
+}
+
+interface NodeSqliteModule {
+  DatabaseSync: new (
+    location: string,
+    options?: { open?: boolean; readOnly?: boolean }
+  ) => NodeSqliteDatabase;
+}
+
+let nodeSqliteLoader: Promise<NodeSqliteModule | null> | null = null;
+
+function loadNodeSqlite(): Promise<NodeSqliteModule | null> {
+  if (!nodeSqliteLoader) {
+    nodeSqliteLoader = import('node:sqlite')
+      .then((mod) =>
+        mod && typeof (mod as unknown as NodeSqliteModule).DatabaseSync === 'function'
+          ? (mod as unknown as NodeSqliteModule)
+          : null
+      )
+      .catch(() => null);
   }
+  return nodeSqliteLoader;
+}
 
-  const sql =
-    'PRAGMA query_only = ON; SELECT conversation_id, title, preview, step_count, last_modified_time, status, parent_conversation_id, agent_name, not_fully_idle, killed FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 500;';
+const CONVERSATION_SUMMARIES_SELECT_SQL =
+  'SELECT conversation_id, title, preview, step_count, last_modified_time, status, parent_conversation_id, agent_name, not_fully_idle, killed FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 500;';
 
+async function querySummariesWithNodeSqlite(dbPath: string): Promise<RawSummaryRow[] | null> {
+  const sqliteMod = await loadNodeSqlite();
+  if (!sqliteMod) return null;
+
+  const openAndQuery = (location: string): RawSummaryRow[] => {
+    const db = new sqliteMod.DatabaseSync(location, { readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 1200; PRAGMA query_only = ON;');
+      const rows = db.prepare(CONVERSATION_SUMMARIES_SELECT_SQL).all();
+      return Array.isArray(rows) ? (rows as RawSummaryRow[]) : [];
+    } finally {
+      db.close();
+    }
+  };
+
+  try {
+    return openAndQuery(dbPath);
+  } catch {
+    // Fallback for strict read-only sandboxes where SQLite cannot open WAL/SHM sidecars
+    try {
+      const immutableUri = `${pathToFileURL(dbPath).href}?mode=ro&immutable=1`;
+      return openAndQuery(immutableUri);
+    } catch {
+      return [];
+    }
+  }
+}
+
+async function querySummariesWithCliFallback(dbPath: string): Promise<RawSummaryRow[]> {
+  const sql = `PRAGMA query_only = ON; ${CONVERSATION_SUMMARIES_SELECT_SQL}`;
   try {
     const { stdout } = await execFileAsync(
       'sqlite3',
@@ -292,9 +393,8 @@ async function queryConversationSummaries(appDataDir: string): Promise<RawSummar
     const parsed = JSON.parse(trimmed);
     return Array.isArray(parsed) ? (parsed as RawSummaryRow[]) : [];
   } catch {
-    // Fallback for strict read-only sandbox: immutable URI open
     try {
-      const immutableUri = `file:${dbPath}?mode=ro&immutable=1`;
+      const immutableUri = `${pathToFileURL(dbPath).href}?mode=ro&immutable=1`;
       const { stdout } = await execFileAsync('sqlite3', ['-json', immutableUri, sql], {
         maxBuffer: 8 * 1024 * 1024,
         timeout: 3000,
@@ -307,6 +407,24 @@ async function queryConversationSummaries(appDataDir: string): Promise<RawSummar
       return [];
     }
   }
+}
+
+async function queryConversationSummaries(appDataDir: string): Promise<RawSummaryRow[]> {
+  const dbPath = path.join(appDataDir, 'conversation_summaries.db');
+  try {
+    await fs.access(dbPath);
+  } catch {
+    return [];
+  }
+
+  // Primary cross-platform path: built-in node:sqlite (Node 22.5+, zero external binaries)
+  const nativeRows = await querySummariesWithNodeSqlite(dbPath);
+  if (nativeRows !== null) {
+    return nativeRows;
+  }
+
+  // Compatibility fallback for Node 20 environments that have sqlite3 CLI installed
+  return querySummariesWithCliFallback(dbPath);
 }
 
 async function parseTranscriptFile(
@@ -385,45 +503,26 @@ async function parseTranscriptFile(
     if (type === 'CHECKPOINT') {
       compactionCount += 1;
       if (createdAt) lastCompactedAt = createdAt;
-      const ckptIn = typeof entry.input_tokens === 'number' ? entry.input_tokens : 0;
-      const ckptCache = typeof entry.cache_read_tokens === 'number' ? entry.cache_read_tokens : 0;
-      const ckptOut = typeof entry.output_tokens === 'number' ? entry.output_tokens : 0;
+      const ckptIn = typeof entry.input_tokens === 'number' ? Math.max(0, entry.input_tokens) : 0;
+      const ckptCache =
+        typeof entry.cache_read_tokens === 'number' ? Math.max(0, entry.cache_read_tokens) : 0;
+      const ckptOut =
+        typeof entry.output_tokens === 'number' ? Math.max(0, entry.output_tokens) : 0;
       if (ckptIn > 0 || ckptCache > 0 || ckptOut > 0) {
-        const modelKey = latestModelId ?? 'unknown';
         const cost = estimateTurnCostUsd(latestModelId, ckptIn, ckptCache, ckptOut);
         totalInputTokens += ckptIn;
         totalCacheReadTokens += ckptCache;
         totalOutputTokens += ckptOut;
         estimatedCostUsd += cost;
-        const turnTotal = ckptIn + ckptCache + ckptOut;
-
-        if (tsMs) {
-          const dateKey = formatLocalDateKey(new Date(tsMs));
-          const day = (byDate[dateKey] ??= {
-            totalTokens: 0,
-            inputTokens: 0,
-            cacheReadTokens: 0,
-            outputTokens: 0,
-            estimatedCostUsd: 0,
-            turns: 0,
-          });
-          day.totalTokens += turnTotal;
-          day.inputTokens += ckptIn;
-          day.cacheReadTokens += ckptCache;
-          day.outputTokens += ckptOut;
-          day.estimatedCostUsd += cost;
-        }
-        if (modelKey !== 'unknown') {
-          const ms = (byModel[modelKey] ??= {
-            turns: 0,
-            totalTokens: 0,
-            outputTokens: 0,
-            estimatedCostUsd: 0,
-          });
-          ms.totalTokens += turnTotal;
-          ms.outputTokens += ckptOut;
-          ms.estimatedCostUsd += cost;
-        }
+        recordUsageBuckets(byDate, byModel, {
+          dateMs: tsMs,
+          modelId: latestModelId,
+          inTok: ckptIn,
+          cacheTok: ckptCache,
+          outTok: ckptOut,
+          cost,
+          countAsTurn: false,
+        });
       }
       // After compaction, context drops until the next PLANNER_RESPONSE reports the compacted prompt size
       latestContextTokens = ckptOut > 0 ? ckptOut : 0;
@@ -431,7 +530,8 @@ async function parseTranscriptFile(
     }
 
     if (type === 'PLANNER_RESPONSE') {
-      const modelId = typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : null;
+      const modelId =
+        typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : null;
       if (modelId) latestModelId = modelId;
       const effectiveModel = modelId ?? latestModelId;
 
@@ -454,35 +554,15 @@ async function parseTranscriptFile(
           latestContextTokens = promptCtx;
         }
 
-        const dateMs = tsMs ?? st.mtimeMs;
-        const dateKey = formatLocalDateKey(new Date(dateMs));
-        const day = (byDate[dateKey] ??= {
-          totalTokens: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          outputTokens: 0,
-          estimatedCostUsd: 0,
-          turns: 0,
+        recordUsageBuckets(byDate, byModel, {
+          dateMs: tsMs ?? st.mtimeMs,
+          modelId: effectiveModel,
+          inTok,
+          cacheTok,
+          outTok,
+          cost,
+          countAsTurn: true,
         });
-        day.totalTokens += turnTotal;
-        day.inputTokens += inTok;
-        day.cacheReadTokens += cacheTok;
-        day.outputTokens += outTok;
-        day.estimatedCostUsd += cost;
-        day.turns += 1;
-
-        if (effectiveModel) {
-          const ms = (byModel[effectiveModel] ??= {
-            turns: 0,
-            totalTokens: 0,
-            outputTokens: 0,
-            estimatedCostUsd: 0,
-          });
-          ms.turns += 1;
-          ms.totalTokens += turnTotal;
-          ms.outputTokens += outTok;
-          ms.estimatedCostUsd += cost;
-        }
 
         // Calculate generation throughput (tok/s) when next non-user step marks completion
         if (outTok >= 15 && tsMs && i + 1 < entries.length) {
@@ -497,7 +577,7 @@ async function parseTranscriptFile(
                 if (tps >= 1 && tps <= 2000) {
                   speedTotalOut += outTok;
                   speedTotalSec += dtSec;
-                  latestTokensPerSec = Math.round(tps * 10) / 10;
+                  latestTokensPerSec = roundTo(tps, 1);
                 }
               }
             }
@@ -544,18 +624,40 @@ async function scanAllTranscripts(appDataDir: string): Promise<Map<string, Parse
     return result;
   }
 
-  const tasks = entries
-    .filter((e) => e.isDirectory())
-    .map(async (dir) => {
-      const convId = dir.name;
-      const transcriptPath = path.join(brainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
-      const parsed = await parseTranscriptFile(convId, transcriptPath);
-      if (parsed) {
-        result.set(convId, parsed);
-      }
-    });
+  const dirs = entries.filter((e) => e.isDirectory());
+  const seenPaths = new Set<string>();
+  let cursor = 0;
 
-  await Promise.all(tasks);
+  const workerCount = Math.min(TRANSCRIPT_SCAN_CONCURRENCY, dirs.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < dirs.length) {
+        const dir = dirs[cursor++];
+        const convId = dir.name;
+        const transcriptPath = path.join(
+          brainDir,
+          convId,
+          '.system_generated',
+          'logs',
+          'transcript.jsonl'
+        );
+        seenPaths.add(transcriptPath);
+        const parsed = await parseTranscriptFile(convId, transcriptPath);
+        if (parsed) {
+          result.set(convId, parsed);
+        }
+      }
+    })
+  );
+
+  // Prune evicted/deleted conversation files under this brainDir so long-lived servers never leak cache memory
+  const brainPrefix = `${brainDir}${path.sep}`;
+  for (const cachedPath of transcriptCache.keys()) {
+    if (cachedPath.startsWith(brainPrefix) && !seenPaths.has(cachedPath)) {
+      transcriptCache.delete(cachedPath);
+    }
+  }
+
   return result;
 }
 
